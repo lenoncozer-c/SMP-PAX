@@ -1,4 +1,3 @@
-Attempting to perform the InitializeDefaultDrives operation on the 'FileSystem' provider failed.
 # SMP PAX
 
 Código-fonte oficial do Sistema de Melhoria PAX, reunido para continuidade técnica e conversão do backend para PHP em localhost.
@@ -23,4 +22,3 @@ O front é estático. Para a versão Supabase, configure as variáveis/integraç
 ## Versão
 
 Base oficial do SMP PAX preparada para a equipe de TI. Os arquivos de demonstração não fazem parte deste repositório.
-
