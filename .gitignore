@@ -1,0 +1,17 @@
+# Segredos, artefatos e dados locais
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+node_modules/
+vendor/
+dist/
+build/
+.DS_Store
+Thumbs.db
