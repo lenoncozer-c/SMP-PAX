@@ -2,7 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_SECRET_KEY")!;
-const BOOTSTRAP_SHA256 = "f75fb4f1716ee13121e8bb459d211346883be4ce7b17b02d94be6888ec34d47a";
+const BOOTSTRAP_SHA256 = Deno.env.get("SMP_BOOTSTRAP_SHA256") ?? "";
 const APP_ORIGINS = new Set([
   "https://smp-pax-oficial.netlify.app",
   "https://smp-pax.vercel.app",
@@ -100,6 +100,14 @@ function emptyData(): Record<string, any> {
       documents: [],
     },
     auditorias5s: { setores: [], checklists: [], auditorias: [] },
+    amostrasLaboratorio: {
+      catalogos: {
+        clientes: [], produtos: [], operadores: [], analistas: [], reatores: [],
+        analises: [{ id: "lab-default-pnt", nome: "PNT", padrao: true }, { id: "lab-default-pt", nome: "PT", padrao: true }],
+      },
+      amostras: [],
+      excluidos: [],
+    },
   };
 }
 
@@ -141,6 +149,36 @@ function visibleData(source: Record<string, any>, profile: Profile, allProfiles:
   if (admin || ["s5sCadastros", "s5sAuditoria", "s5sDashboard", "s5sAdminAuditorias", "s5sRelatorios"].some(key => has(profile, key))) {
     out.auditorias5s = source.auditorias5s ?? out.auditorias5s;
   }
+  const amostrasScreens = ["amostrasNova", "amostrasFila", "amostrasResultado", "amostrasPainel", "amostrasCadastros", "amostrasDashboard", "amostrasCanceladas"];
+  if (admin || amostrasScreens.some(key => has(profile, key))) {
+    const lab = source.amostrasLaboratorio ?? out.amostrasLaboratorio;
+    const records = Array.isArray(lab.amostras) ? lab.amostras : [];
+    const canSeeAll = admin || has(profile, "amostrasDashboard") || has(profile, "amostrasCadastros");
+    const visible = new Map<string, any>();
+    const add = (items: any[]) => items.forEach(item => visible.set(String(item.id), item));
+    if (canSeeAll) add(records);
+    else {
+      if (has(profile, "amostrasFila") || has(profile, "amostrasResultado")) {
+        add(records.filter((item: any) => ["aguardando", "em processo"].includes(item.status)));
+      }
+      if (has(profile, "amostrasPainel")) {
+        add(records.filter((item: any) => ["liberado", "em processo", "reprovado"].includes(item.status)));
+      }
+      if (has(profile, "amostrasCanceladas")) {
+        add(records.filter((item: any) => item.status === "cancelado"));
+      }
+      if (has(profile, "amostrasNova") && !has(profile, "amostrasFila") && !has(profile, "amostrasResultado") && !has(profile, "amostrasPainel")) {
+        const recent = records.slice().sort((a: any, b: any) => String(b.criadoEm ?? "").localeCompare(String(a.criadoEm ?? ""))).slice(0, 8);
+        add(recent.map((item: any) => ({ ...item, resultados: {} })));
+      }
+    }
+    const canSeeDeleted = admin || has(profile, "amostrasCanceladas") || has(profile, "amostrasDashboard");
+    out.amostrasLaboratorio = {
+      catalogos: lab.catalogos ?? out.amostrasLaboratorio.catalogos,
+      amostras: [...visible.values()],
+      excluidos: canSeeDeleted && Array.isArray(lab.excluidos) ? lab.excluidos : [],
+    };
+  }
   return out;
 }
 
@@ -175,6 +213,16 @@ function canEditItem(profile: Profile, key: string, oldRow: any, nextRow: any): 
     if (oldRow) return has(profile, "s5sAdminAuditorias");
     return has(profile, "s5sAuditoria");
   }
+  if (key === "amostrasCatalogos") return has(profile, "amostrasCadastros");
+  if (key === "amostras") {
+    if (!oldRow) return has(profile, "amostrasNova");
+    if (!nextRow) return has(profile, "amostrasDashboard");
+    if (has(profile, "amostrasDashboard")) return true;
+    if (!has(profile, "amostrasFila") && !has(profile, "amostrasResultado")) return false;
+    const immutable = ["id", "op", "clienteId", "produtoId", "operadorId", "reatorId", "criadoEm"];
+    return immutable.every(field => same(oldRow[field], nextRow[field]));
+  }
+  if (key === "amostrasExcluidos") return has(profile, "amostrasDashboard");
   return false;
 }
 
@@ -227,6 +275,70 @@ function mergeS5(original: any, base: any, next: any, profile: Profile) {
   return out;
 }
 
+function mergeAmostras(original: any, base: any, next: any, profile: Profile) {
+  const defaults = emptyData().amostrasLaboratorio;
+  const out = structuredClone(original ?? defaults);
+  const beforeCatalogs = base?.catalogos ?? defaults.catalogos;
+  const nextCatalogs = next?.catalogos ?? beforeCatalogs;
+  out.catalogos ??= structuredClone(defaults.catalogos);
+  for (const key of ["clientes", "produtos", "operadores", "analistas", "reatores", "analises"]) {
+    const before = beforeCatalogs[key] ?? [], after = nextCatalogs[key] ?? [];
+    if (!same(before, after)) out.catalogos[key] = mergeArray(out.catalogos[key] ?? [], before, after, "amostrasCatalogos", profile);
+  }
+  if (!same(base?.amostras ?? [], next?.amostras ?? [])) {
+    out.amostras = mergeArray(out.amostras ?? [], base?.amostras ?? [], next?.amostras ?? [], "amostras", profile);
+  }
+  if (!same(base?.excluidos ?? [], next?.excluidos ?? [])) {
+    out.excluidos = mergeArray(out.excluidos ?? [], base?.excluidos ?? [], next?.excluidos ?? [], "amostrasExcluidos", profile);
+  }
+  validateAmostras(out);
+  return out;
+}
+
+function validateAmostras(lab: any) {
+  const catalog = lab?.catalogos ?? {};
+  const lists = ["clientes", "produtos", "operadores", "analistas", "reatores", "analises"];
+  for (const key of lists) {
+    const rows = catalog[key];
+    if (!Array.isArray(rows)) throw new Error("Cadastros do módulo Amostras inválidos.");
+    const ids = new Set<string>(), names = new Set<string>();
+    for (const row of rows) {
+      const id = String(row?.id ?? "").trim(), name = String(row?.nome ?? "").trim();
+      if (!id || !name || name.length > 100 || ids.has(id)) throw new Error("Revise os cadastros do módulo Amostras.");
+      ids.add(id);
+      const normalized = key === "produtos"
+        ? `${name.toLocaleLowerCase("pt-BR")}::${String(row.clienteId ?? "")}`
+        : name.toLocaleLowerCase("pt-BR");
+      if (names.has(normalized)) throw new Error("Não é permitido repetir nomes no mesmo cadastro.");
+      names.add(normalized);
+    }
+  }
+  const analysisNames = new Set((catalog.analises ?? []).map((row: any) => String(row.nome).trim().toLocaleUpperCase("pt-BR")));
+  if (!analysisNames.has("PNT") || !analysisNames.has("PT")) throw new Error("PNT e PT são análises padrão obrigatórias do sistema.");
+  const byId = (key: string) => new Map((catalog[key] ?? []).map((row: any) => [String(row.id), row]));
+  const customers = byId("clientes"), products = byId("produtos"), operators = byId("operadores"), analysts = byId("analistas"), reactors = byId("reatores"), analyses = byId("analises");
+  for (const product of catalog.produtos ?? []) if (!customers.has(String(product.clienteId ?? ""))) throw new Error("Cada produto deve estar vinculado a um cliente cadastrado.");
+  if (!Array.isArray(lab.amostras) || !Array.isArray(lab.excluidos)) throw new Error("Histórico do módulo Amostras inválido.");
+  const allowedStatuses = new Set(["aguardando", "em processo", "liberado", "reprovado", "cancelado"]);
+  const seenIds = new Set<string>();
+  for (const sample of lab.amostras) {
+    const id = String(sample?.id ?? "");
+    if (!id || seenIds.has(id) || !String(sample.op ?? "").trim() || String(sample.op).length > 80) throw new Error("Informe uma OP válida e única para cada amostra.");
+    seenIds.add(id);
+    if (!customers.has(String(sample.clienteId ?? "")) || !operators.has(String(sample.operadorId ?? "")) || !reactors.has(String(sample.reatorId ?? ""))) throw new Error("A amostra precisa ter cliente, operador e reator cadastrados.");
+    const product = products.get(String(sample.produtoId ?? "")) as any;
+    if (!product || product.clienteId !== sample.clienteId) throw new Error("Selecione um produto vinculado ao cliente da amostra.");
+    if (!allowedStatuses.has(String(sample.status))) throw new Error("Status de amostra inválido.");
+    if (!Array.isArray(sample.analisesIds) || sample.analisesIds.some((analysisId: unknown) => !analyses.has(String(analysisId)))) throw new Error("Amostras devem referenciar tipos de análise cadastrados.");
+    if (sample.analistaId && !analysts.has(String(sample.analistaId))) throw new Error("Analista não encontrado no cadastro.");
+    if (!sample.resultados || typeof sample.resultados !== "object" || Array.isArray(sample.resultados)) throw new Error("Resultados de análise inválidos.");
+    for (const [analysisId, value] of Object.entries(sample.resultados)) {
+      if (!analyses.has(String(analysisId)) || typeof value !== "string" || value.length > 2000) throw new Error("Resultado inválido ou associado a uma análise não cadastrada.");
+    }
+    if (sample.status === "cancelado" && !String(sample.cancelamento?.motivo ?? "").trim()) throw new Error("Informe o motivo obrigatório do cancelamento.");
+  }
+}
+
 function mergeState(original: Record<string, any>, next: Record<string, any>, profile: Profile, allProfiles: Profile[]) {
   const base = visibleData(original, profile, allProfiles), merged = structuredClone(original);
   for (const key of ["clientes", "familias", "graxas", "atividades", "kaizenSugestoes", "kaizenProjetos"]) {
@@ -234,6 +346,9 @@ function mergeState(original: Record<string, any>, next: Record<string, any>, pr
   }
   if (!same(base.procedures, next?.procedures)) merged.procedures = mergeProcedures(original.procedures, base.procedures, next.procedures, profile);
   if (!same(base.auditorias5s, next?.auditorias5s)) merged.auditorias5s = mergeS5(original.auditorias5s, base.auditorias5s, next.auditorias5s, profile);
+  if (!same(base.amostrasLaboratorio, next?.amostrasLaboratorio)) {
+    merged.amostrasLaboratorio = mergeAmostras(original.amostrasLaboratorio, base.amostrasLaboratorio, next?.amostrasLaboratorio, profile);
+  }
   if (!same(base.kaizenSeq, next?.kaizenSeq)) {
     if (!isAdmin(profile)) throw new Error("Somente administradores podem alterar a sequência de projetos.");
     merged.kaizenSeq = Number(next.kaizenSeq) || 0;
@@ -258,7 +373,7 @@ async function bootstrap(req: Request, body: any): Promise<Response> {
   const token = String(body?.activationCode ?? "");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const received = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-  if (received.length !== BOOTSTRAP_SHA256.length) return fail(req, 403, "Código de ativação inválido.");
+  if (!BOOTSTRAP_SHA256 || received.length !== BOOTSTRAP_SHA256.length) return fail(req, 403, "Código de ativação inválido.");
   let diff = 0;
   for (let i = 0; i < BOOTSTRAP_SHA256.length; i++) diff |= received.charCodeAt(i) ^ BOOTSTRAP_SHA256.charCodeAt(i);
   if (diff !== 0) return fail(req, 403, "Código de ativação inválido.");

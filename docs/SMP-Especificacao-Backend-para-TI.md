@@ -4,9 +4,9 @@ Este documento descreve a arquitetura e as regras de negócio que devem ser leva
 
 ## 1. Decisão de arquitetura
 
-A aplicação atual **não tem um backend**. Ela mantém os dados no navegador usando `localStorage` (`smp_local_v1`) e aplica login e permissões no JavaScript. Isso serve para uma demonstração em um navegador, mas não compartilha os dados entre usuários e não protege os registros contra alterações feitas pelo próprio navegador.
+A **versão oficial** já usa Supabase Auth, uma Edge Function (`smp-api`) para autenticação/autorização e PostgreSQL para persistência compartilhada. O estado funcional está na linha `smp_state` (JSONB), com controle otimista de versão; usuários e permissões ficam em `smp_profiles`. O protótipo de demonstração LocalStorage continua separado.
 
-O conteúdo pode ser migrado: o JSON atual ajuda a identificar entidades e campos. Porém, não existe uma conversão automática de `localStorage` para PHP. A interface precisa trocar as leituras e gravações locais por chamadas a uma API, e as regras de autorização e validação precisam ser executadas novamente no servidor.
+Para a cópia PHP localhost, não há conversão automática. A interface deve trocar o cliente atual por chamadas à API PHP. O manual deste pacote e as regras abaixo descrevem o contrato funcional a preservar; não migre dados reais do Supabase para o repositório GitHub.
 
 **Recomendação para o TI:** PHP com API JSON e **MariaDB ou MySQL** como banco relacional. O SMP tem vários usuários, permissões por tela e departamento, auditorias editáveis com histórico e arquivos anexos; esses dados precisam ser compartilhados e atualizados com consistência.
 
@@ -66,6 +66,16 @@ O administrador tem acesso completo. Para consulta de procedimento, exigir simul
 
 Validar PDF no servidor: limite de 30 MB por arquivo, MIME e assinatura do conteúdo, além da extensão. Ao substituir um arquivo, manter o histórico de versões se a política do TI permitir; caso contrário, registrar a substituição no log.
 
+### Módulo Amostras
+
+O estado oficial é `amostrasLaboratorio`, separado em `catalogos`, `amostras` e `excluidos`:
+
+- `catalogos`: clientes, produtos, operadores, analistas, reatores e tipos de análise. Cada produto referencia um cliente; PNT e PT existem por padrão e não podem ser removidos.
+- `amostras`: OP, vínculos de produção, data/hora de chegada, início/fim, status, analista, resultados opcionais, observações, cancelamento e histórico de alterações.
+- `excluidos`: cópia auditável dos registros removidos, com autor, data e justificativa.
+
+A fila contém amostras aguardando análise ou em processo; ao salvar um resultado, a amostra deixa a fila. O painel e seu histórico mostram somente itens analisados (liberado, em processo ou reprovado), nunca os que aguardam análise. O card principal destaca até cinco OPs distintas, usando o resultado mais recente de cada OP.
+
 ### Auditorias 5S
 
 - `s5_sectors`: setores.
@@ -117,6 +127,14 @@ Excluir cadastros referenciados deve ser bloqueado ou exigir um fluxo explícito
 5. Toda alteração de prazo exige motivo e gera histórico com prazo anterior, novo prazo, autor e data.
 6. Registrar aprovações e atualizações no calendário/log, sem aceitar `user_id` enviado livremente pelo navegador.
 
+### Amostras
+
+- Exigir OP, cliente, produto vinculado àquele cliente, operador e reator para registrar uma amostra. Tipos de análise começam com PNT e PT; os resultados do laboratório são opcionais.
+- Permitir apontamento somente a usuários com a tela da fila/resultado; a gravação, e não a abertura do formulário, efetiva a alteração de status. Cancelamento exige motivo.
+- Separar permissões para registrar, fila, resultados, painel, cadastros, dashboard e canceladas. Filtrar registros e campos retornados no servidor; nunca confiar apenas no menu do navegador.
+- Validar no servidor os vínculos de cliente/produto e os IDs dos cadastros. Fila não altera OP nem identificação de produção; exclusão e correção administrativa ficam restritas à permissão de dashboard/gestão definida para o módulo.
+- Dashboard recebe intervalo de datas e cruza os gráficos com os filtros de dia, tipo e analista. Relatórios devem usar horários gravados pelo servidor.
+
 ### 5S
 
 1. Os cinco sensos são Utilização, Organização, Limpeza, Padronização e Disciplina.
@@ -142,6 +160,7 @@ Os nomes podem ser ajustados pelo TI, mas as operações e suas autorizações d
 | Gestão | `GET /api/activities`, `GET /api/management/summary` |
 | Procedimentos | `GET /api/procedures/state`, CRUD `/api/procedures/departments`, `/types`, `/documents`, `GET /api/procedures/documents/{id}/file` |
 | 5S | CRUD `/api/5s/sectors`, `/checklists`; `POST /api/5s/audits`; `GET /api/5s/audits`; `PATCH /api/5s/audits/{id}`; `GET /api/5s/audits/{id}/reports/{version}`; `GET /api/5s/dashboard` |
+| Amostras | CRUD `/api/amostras/catalogos/{tipo}`; `POST /api/amostras`; `GET /api/amostras/fila`; `PATCH /api/amostras/{id}/resultado`; `POST /api/amostras/{id}/cancelamento`; `GET /api/amostras/painel`; `GET /api/amostras/dashboard?de=&ate=` |
 
 Use códigos HTTP consistentes: `401` sem sessão, `403` sem permissão, `404` registro não encontrado, `409` conflito/duplicidade/vínculo e `422` validação de campos. Respostas de erro não devem revelar dados privados.
 

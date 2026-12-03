@@ -6,7 +6,7 @@
 - `SMP-Especificacao-Backend-para-TI.md`: modelo lógico, regras de negócio e rotas sugeridas.
 - Este manual: roteiro prático para a equipe de TI converter o armazenamento local em backend PHP.
 
-**Estado atual:** o HTML ainda funciona com dados no `localStorage` do navegador. Este pacote prepara a conversão e registra o comportamento esperado; não contém um servidor PHP nem um banco já configurado.
+**Estado atual:** a versão oficial publicada usa Supabase Auth, PostgreSQL e a Edge Function `smp-api`; a demonstração local usa LocalStorage. Este pacote contém a API atual, migrações e documentação de referência, mas não contém um servidor PHP pronto. A conversão PHP deve reproduzir as regras do backend e substituir o acesso Supabase da versão oficial.
 
 ## 1. Escolher onde os dados ficarão
 
@@ -28,7 +28,7 @@ Extrair o JSON com uma ferramenta de migração controlada, validar os registros
 
 ## 3. Ordem recomendada de implementação
 
-1. **Inventariar os dados e telas:** Mapeamento/VSM, Kaizen, Gestão, Procedimentos e 5S. Usar a especificação técnica como contrato.
+1. **Inventariar os dados e telas:** Mapeamento/VSM, Kaizen, Gestão, Procedimentos, 5S e Amostras. Usar a especificação técnica como contrato.
 2. **Criar o banco e as migrações:** tabelas, chaves estrangeiras, índices e unicidade. Evitar manter todas as coleções como um JSON único.
 3. **Implementar autenticação:** sessão PHP, senha com `password_hash()`/`password_verify()`, login normalizado e encerramento de sessão.
 4. **Implementar autorização no servidor:** cada endpoint valida usuário, papel, módulo, tela, setor/departamento e registro solicitado.
@@ -44,6 +44,7 @@ Extrair o JSON com uma ferramenta de migração controlada, validar os registros
 - **Acesso:** usuário ativo, papel e permissões devem ser conferidos em toda requisição. Ocultar uma tela no menu não é autorização.
 - **Procedimentos:** exigir simultaneamente acesso ao módulo, departamento liberado e documento permitido antes de entregar o PDF.
 - **Kaizen:** gerar código sequencial e criar projeto/etapas numa transação. Acesso ao projeto é de administrador ou líder. Exigir relatório técnico na conclusão, histórico de prazo com justificativa e autoria.
+- **Amostras:** validar no servidor OP, cliente, produto vinculado, operador e reator; manter PNT/PT como tipos padrão; aceitar resultados individuais opcionais; exigir motivo de cancelamento; ao salvar o resultado, atualizar o status e remover a amostra da fila. Não exibir amostras aguardando análise no painel/histórico.
 - **5S:** calcular a pontuação no servidor. Cada senso vale 25; cada pergunta vale `25 ÷ perguntas do senso`; 0 desvios = máximo, 1 = metade, 2–3 = um quarto, 4+ = zero. Soma máxima: 125.
 - **Revisão 5S:** somente administrador, justificativa obrigatória, trilha com data/hora e usuário, nova versão do relatório. Não apagar relatório nem evidência anterior.
 - **Arquivos:** verificar tamanho, tipo e assinatura real do PDF/imagem; não confiar apenas na extensão informada pelo navegador.
