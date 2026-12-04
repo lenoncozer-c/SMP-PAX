@@ -19,15 +19,24 @@ type Profile = {
   app_user_id: string;
   login: string;
   full_name: string;
-  role: "admin" | "user";
+  role: "admin" | "user" | "gestor_projetos";
   active: boolean;
   permissions: Record<string, unknown>;
 };
 
 function cors(req: Request): HeadersInit {
   const origin = req.headers.get("origin") ?? "";
+  let vercelOrigin = false;
+  try {
+    const originUrl = new URL(origin);
+    vercelOrigin = originUrl.protocol === "https:" && (
+      originUrl.hostname === "smp-pax.vercel.app" ||
+      /^smp-pax-oficial-[a-z0-9-]+-lenon2\.vercel\.app$/i.test(originUrl.hostname)
+    );
+  } catch { /* Unparseable or opaque origins are not allowed. */ }
+  const allowedOrigin = APP_ORIGINS.has(origin) || vercelOrigin;
   return {
-    "Access-Control-Allow-Origin": APP_ORIGINS.has(origin) ? origin : "https://smp-pax-oficial.netlify.app",
+    "Access-Control-Allow-Origin": allowedOrigin ? origin : "https://smp-pax-oficial.netlify.app",
     "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Max-Age": "86400",
@@ -88,7 +97,9 @@ async function requestProfile(req: Request): Promise<{ profile: Profile; userId:
 function emptyData(): Record<string, any> {
   return {
     clientes: [], familias: [], graxas: [], kaizenSugestoes: [], kaizenProjetos: [],
-    atividades: [], kaizenSeq: 0, usuarios: [],
+    atividades: [], kaizenSeq: 0, kaizenSugestaoSeq: 0, usuarios: [],
+    kaizenDepartamentos: ["Produção", "Manutenção", "Qualidade", "Logística", "Laboratório", "PCP", "Comercial", "Administrativo", "Recursos Humanos", "Segurança do Trabalho", "Outro"],
+    projetosGestao: [], plantasProjetos: [], auditoriaProjetos: [], projetoGestaoSeq: 0,
     procedures: {
       departments: [
         { id: "dep0", name: "Qualidade" }, { id: "dep1", name: "Produção" },
@@ -113,6 +124,7 @@ function emptyData(): Record<string, any> {
 
 function visibleData(source: Record<string, any>, profile: Profile, allProfiles: Profile[]) {
   const admin = isAdmin(profile), permissions = profile.permissions ?? {};
+  const projectManager = profile.role === "gestor_projetos" && profile.active;
   const out = emptyData();
   if (admin || has(profile, "clientes")) out.clientes = source.clientes ?? [];
   if (admin || has(profile, "familias")) out.familias = source.familias ?? [];
@@ -129,6 +141,10 @@ function visibleData(source: Record<string, any>, profile: Profile, allProfiles:
     out.kaizenProjetos = admin ? projects : projects.filter((item: any) => item.liderId === profile.app_user_id);
   }
   if (admin) out.kaizenSeq = source.kaizenSeq ?? 0;
+  if (admin || has(profile, "kaizenSugerir") || has(profile, "kaizenAvaliar")) {
+    out.kaizenDepartamentos = source.kaizenDepartamentos ?? [];
+    out.kaizenSugestaoSeq = source.kaizenSugestaoSeq ?? 0;
+  }
   out.usuarios = admin ? allProfiles.map(appProfile) : [appProfile(profile)];
   if (admin || has(profile, "procedimentos") || has(profile, "procedimentosGerenciar")) {
     const procedures = source.procedures ?? out.procedures;
@@ -148,6 +164,22 @@ function visibleData(source: Record<string, any>, profile: Profile, allProfiles:
   }
   if (admin || ["s5sCadastros", "s5sAuditoria", "s5sDashboard", "s5sAdminAuditorias", "s5sRelatorios"].some(key => has(profile, key))) {
     out.auditorias5s = source.auditorias5s ?? out.auditorias5s;
+  }
+  const canSeeAllProjects = admin || has(profile, "gestaoProjetos") || (projectManager && has(profile, "projetosPainel"));
+  if (canSeeAllProjects || has(profile, "projetosPainel")) {
+    const projects = source.projetosGestao ?? [];
+    out.projetosGestao = canSeeAllProjects ? projects : projects.filter((item: any) => item.liderId === profile.app_user_id);
+    out.plantasProjetos = source.plantasProjetos ?? [];
+    out.projetoGestaoSeq = source.projetoGestaoSeq ?? 0;
+  } else if (has(profile, "projetosCadastros")) {
+    out.plantasProjetos = source.plantasProjetos ?? [];
+  }
+  if (admin || projectManager || has(profile, "gestaoProjetos") || has(profile, "projetosAuditoria")) {
+    const audits = source.auditoriaProjetos ?? [];
+    const visibleProjectIds = new Set((out.projetosGestao ?? []).map((item: any) => String(item.id)));
+    out.auditoriaProjetos = canSeeAllProjects || has(profile, "gestaoProjetos") || has(profile, "projetosAuditoria")
+      ? audits
+      : audits.filter((item: any) => !item.projetoId || visibleProjectIds.has(String(item.projetoId)));
   }
   const amostrasScreens = ["amostrasNova", "amostrasFila", "amostrasResultado", "amostrasPainel", "amostrasCadastros", "amostrasDashboard", "amostrasCanceladas"];
   if (admin || amostrasScreens.some(key => has(profile, key))) {
@@ -207,6 +239,28 @@ function canEditItem(profile: Profile, key: string, oldRow: any, nextRow: any): 
     return false;
   }
   if (key === "kaizenProjetos") return has(profile, "kaizenProjetos") && (oldRow?.liderId === profile.app_user_id || nextRow?.liderId === profile.app_user_id);
+  if (key === "projetosGestao") {
+    if (!has(profile, "projetosPainel")) return false;
+    if (oldRow && !nextRow) return false;
+    if (profile.role === "gestor_projetos") return true;
+    if (oldRow) return oldRow.liderId === profile.app_user_id && !!nextRow && nextRow.liderId === oldRow.liderId;
+    if (nextRow) {
+      nextRow.liderId = profile.app_user_id;
+      nextRow.criadoPorId = profile.app_user_id;
+      nextRow.lider = profile.full_name;
+      nextRow.criadoPor = profile.full_name;
+      return true;
+    }
+    return false;
+  }
+  if (key === "plantasProjetos") return has(profile, "projetosCadastros");
+  if (key === "auditoriaProjetos") {
+    if (oldRow) return false;
+    if (!has(profile, "projetosAuditoria") && !has(profile, "projetosPainel")) return false;
+    if (profile.role === "gestor_projetos" && has(profile, "projetosPainel")) return true;
+    const projectId = String(nextRow?.projetoId ?? oldRow?.projetoId ?? "");
+    return !projectId || has(profile, "projetosCadastros") || has(profile, "projetosPainel");
+  }
   if (key === "documents" || key === "departments" || key === "types") return has(profile, "procedimentosGerenciar");
   if (key === "s5sSetores" || key === "s5sChecklists") return has(profile, "s5sCadastros");
   if (key === "s5sAuditorias") {
@@ -295,6 +349,51 @@ function mergeAmostras(original: any, base: any, next: any, profile: Profile) {
   return out;
 }
 
+function validateProjectModule(data: Record<string, any>) {
+  const plants = data.plantasProjetos ?? [], projects = data.projetosGestao ?? [], audits = data.auditoriaProjetos ?? [];
+  if (!Array.isArray(plants) || !Array.isArray(projects) || !Array.isArray(audits)) throw new Error("Dados do módulo Projetos inválidos.");
+  const plantIds = new Set<string>(), plantNames = new Set<string>(), plantCodes = new Set<string>();
+  for (const plant of plants) {
+    const id = String(plant?.id ?? "").trim(), name = String(plant?.nome ?? "").trim();
+    const code = String(plant?.codigo ?? "").trim().toUpperCase();
+    if (!id || !name || !/^[A-Z0-9-]{1,12}$/.test(code) || plantIds.has(id) || plantNames.has(name.toLocaleLowerCase("pt-BR")) || plantCodes.has(code)) {
+      throw new Error("Revise os cadastros de plantas: nome e código devem ser válidos e únicos.");
+    }
+    plantIds.add(id); plantNames.add(name.toLocaleLowerCase("pt-BR")); plantCodes.add(code);
+  }
+  const projectIds = new Set<string>(), codes = new Set<string>(), capexCodes = new Set<string>();
+  for (const project of projects) {
+    const id = String(project?.id ?? "").trim(), name = String(project?.nome ?? "").trim();
+    const plantId = String(project?.plantaId ?? ""), code = String(project?.codigo ?? "").trim().toUpperCase();
+    const capexCode = String(project?.capexCodigo ?? "").trim().toUpperCase();
+    const capex = Number(project?.capexInicial), leader = String(project?.liderId ?? "").trim();
+    if (!id || !name || !leader || !plantIds.has(plantId) || !code || !capexCode || !Number.isFinite(capex) || capex <= 0 || projectIds.has(id) || codes.has(code) || capexCodes.has(capexCode)) {
+      throw new Error("Projeto inválido: nome, líder, planta, código CAPEX e valor liberado são obrigatórios e únicos.");
+    }
+    projectIds.add(id); codes.add(code); capexCodes.add(capexCode);
+    for (const additional of project.adicionais ?? []) {
+      if (!String(additional?.motivo ?? "").trim() || !Number.isFinite(Number(additional?.valor)) || Number(additional.valor) <= 0) throw new Error("Adicional de CAPEX precisa de valor e justificativa.");
+    }
+    for (const cost of project.custos ?? []) {
+      if (!String(cost?.id ?? "").trim() || !["orcamento", "pedido", "nf"].includes(String(cost?.tipo)) || !String(cost?.descricao ?? "").trim() || !String(cost?.fornecedor ?? "").trim() || !Number.isFinite(Number(cost?.valor)) || Number(cost.valor) <= 0) {
+        throw new Error("Revise os custos: tipo, descrição, fornecedor e valor são obrigatórios.");
+      }
+      if (["pedido", "nf"].includes(String(cost.tipo)) && !String(cost.documento ?? "").trim()) {
+        throw new Error(cost.tipo === "pedido" ? "Informe o número do pedido." : "Informe o número da NF.");
+      }
+    }
+  }
+  const categories = new Set(["movimentacao", "inclusao", "edicao", "exclusao"]);
+  const auditIds = new Set<string>();
+  for (const audit of audits) {
+    const id = String(audit?.id ?? "");
+    if (!id || auditIds.has(id) || !categories.has(String(audit?.categoria)) || !String(audit?.acao ?? "").trim() || !String(audit?.usuarioId ?? "").trim()) {
+      throw new Error("Registro de auditoria de projetos inválido.");
+    }
+    auditIds.add(id);
+  }
+}
+
 function validateAmostras(lab: any) {
   const catalog = lab?.catalogos ?? {};
   const lists = ["clientes", "produtos", "operadores", "analistas", "reatores", "analises"];
@@ -344,6 +443,74 @@ function mergeState(original: Record<string, any>, next: Record<string, any>, pr
   for (const key of ["clientes", "familias", "graxas", "atividades", "kaizenSugestoes", "kaizenProjetos"]) {
     if (!same(base[key], next?.[key])) merged[key] = mergeArray(original[key] ?? [], base[key] ?? [], next?.[key] ?? [], key, profile);
   }
+  for (const key of ["projetosGestao", "plantasProjetos", "auditoriaProjetos"]) {
+    if (!same(base[key] ?? [], next?.[key] ?? [])) {
+      if (key === "projetosGestao") {
+        const priorIds = new Set((base[key] ?? []).map((row: any) => String(row.id)));
+        const originalById = new Map((original.projetosGestao ?? []).map((row: any) => [String(row.id), row]));
+        const nextSequenceByPlant = new Map<string, number>();
+        for (const existingProject of original.projetosGestao ?? []) {
+          const existingPlant = (original.plantasProjetos ?? []).find((row: any) => String(row.id) === String(existingProject.plantaId));
+          if (!existingPlant) continue;
+          const prefix = `${String(existingPlant.codigo).toUpperCase()}/`;
+          const current = String(existingProject.codigo ?? "");
+          const suffix = current.startsWith(prefix) ? Number(current.slice(prefix.length)) : 0;
+          nextSequenceByPlant.set(String(existingPlant.id), Math.max(nextSequenceByPlant.get(String(existingPlant.id)) ?? 0, Number.isFinite(suffix) ? suffix : 0));
+        }
+        for (const project of next?.[key] ?? []) {
+          const originalProject = originalById.get(String(project.id)) as any;
+          if (priorIds.has(String(project.id))) {
+            const priorCosts = new Map((originalProject?.custos ?? []).map((cost: any) => [String(cost.id), cost]));
+            for (const cost of project.custos ?? []) {
+              const prior = priorCosts.get(String(cost.id)) as any;
+              if (prior?.tipo === "orcamento" && cost.tipo === "pedido" && !String(cost.documento ?? "").trim()) throw new Error("Informe o número do pedido antes de converter o orçamento.");
+              if (prior?.tipo === "pedido" && cost.tipo === "nf" && !String(cost.documento ?? "").trim()) throw new Error("Informe o número da NF antes de converter o pedido.");
+            }
+            continue;
+          }
+          const plant = (original.plantasProjetos ?? []).find((row: any) => String(row.id) === String(project.plantaId));
+          if (!plant) throw new Error("Selecione uma planta cadastrada para o projeto.");
+          const prefix = `${String(plant.codigo).toUpperCase()}/`;
+          const nextSequence = (nextSequenceByPlant.get(String(plant.id)) ?? 0) + 1;
+          nextSequenceByPlant.set(String(plant.id), nextSequence);
+          project.codigo = prefix + String(nextSequence).padStart(4, "0");
+          project.liderId = profile.app_user_id;
+          project.criadoPorId = profile.app_user_id;
+          project.lider = profile.full_name;
+          project.criadoPor = profile.full_name;
+        }
+      }
+      if (key === "auditoriaProjetos" && !isAdmin(profile)) {
+        const beforeRows = new Map((base[key] ?? []).map((row: any) => [String(row.id), row]));
+        const projects = new Map((original.projetosGestao ?? []).map((row: any) => [String(row.id), row]));
+        for (const row of next?.[key] ?? []) {
+          if (same(beforeRows.get(String(row.id)), row)) continue;
+          const projectId = String(row.projetoId ?? "");
+          const project = projects.get(projectId) as any;
+          const manager = profile.role === "gestor_projetos" && has(profile, "projetosPainel");
+          if (projectId && !manager && project?.liderId !== profile.app_user_id) throw new Error("Sem permissão para registrar movimentações neste projeto.");
+          if (!projectId && !has(profile, "projetosCadastros")) throw new Error("Sem permissão para registrar movimentações de cadastros.");
+        }
+      }
+      const rows = mergeArray(original[key] ?? [], base[key] ?? [], next?.[key] ?? [], key, profile);
+      if (key === "auditoriaProjetos") {
+        const beforeIds = new Set((original[key] ?? []).map((row: any) => String(row.id)));
+        for (const row of rows) if (!beforeIds.has(String(row.id))) {
+          row.usuarioId = profile.app_user_id;
+          row.usuarioNome = profile.full_name;
+          row.dataHora = new Date().toISOString();
+        }
+      }
+      merged[key] = rows;
+    }
+  }
+  for (const key of ["kaizenDepartamentos", "kaizenSugestaoSeq", "projetoGestaoSeq"]) {
+    if (!same(base[key] ?? (Array.isArray(original[key]) ? [] : 0), next?.[key] ?? (Array.isArray(original[key]) ? [] : 0))) {
+      if (!isAdmin(profile)) throw new Error("Somente administradores podem alterar configurações sequenciais do sistema.");
+      merged[key] = next[key];
+    }
+  }
+  validateProjectModule(merged);
   if (!same(base.procedures, next?.procedures)) merged.procedures = mergeProcedures(original.procedures, base.procedures, next.procedures, profile);
   if (!same(base.auditorias5s, next?.auditorias5s)) merged.auditorias5s = mergeS5(original.auditorias5s, base.auditorias5s, next.auditorias5s, profile);
   if (!same(base.amostrasLaboratorio, next?.amostrasLaboratorio)) {
@@ -418,7 +585,7 @@ async function handleUserAction(req: Request, action: string, body: any, admin: 
   if (existing.error) return fail(req, 500, "Não foi possível localizar o usuário.");
   const old = existing.data as Profile | null;
   const name = String(body?.nome ?? "").trim().slice(0, 120);
-  const role = body?.papel === "admin" ? "admin" : "user";
+  const role: Profile["role"] = body?.papel === "admin" ? "admin" : body?.papel === "gestor_projetos" ? "gestor_projetos" : "user";
   const permissions = body?.permissoes && typeof body.permissoes === "object" ? body.permissoes : {};
   const password = String(body?.senha ?? "");
   if (!name) return fail(req, 422, "Informe o nome do usuário.");
@@ -462,6 +629,60 @@ async function handleUserAction(req: Request, action: string, body: any, admin: 
   return json(req, { users: profiles.map(appProfile) });
 }
 
+async function cancelProjectCost(req: Request, body: any, profile: Profile, userId: string): Promise<Response> {
+  const projectId = String(body?.projectId ?? "").trim();
+  const costId = String(body?.costId ?? "").trim();
+  const password = String(body?.password ?? "");
+  if (!projectId || !costId || !password) return fail(req, 422, "Informe a senha e selecione o custo.");
+  if (!has(profile, "projetosPainel")) return fail(req, 403, "Sem permissão para cancelar custos de projetos.");
+
+  const { data: auth, error: authError } = await sb.auth.signInWithPassword({
+    email: authEmail(profile.login),
+    password,
+  });
+  if (authError || auth.user?.id !== userId) return fail(req, 403, "Senha incorreta. Confira a senha da sua conta.");
+
+  const state = await readState();
+  const projects = structuredClone(state.data.projetosGestao ?? []);
+  const project = projects.find((row: any) => String(row.id) === projectId);
+  if (!project) return fail(req, 404, "Projeto não encontrado.");
+  const manager = profile.role === "gestor_projetos";
+  if (!isAdmin(profile) && !manager && project.liderId !== profile.app_user_id) {
+    return fail(req, 403, "Somente o líder do projeto, um gestor ou o administrador pode cancelar este custo.");
+  }
+  const cost = (project.custos ?? []).find((row: any) => String(row.id) === costId);
+  if (!cost) return fail(req, 404, "Custo não encontrado.");
+  if (cost.status === "cancelado") return fail(req, 409, "Este custo já está cancelado.");
+
+  const now = new Date().toISOString();
+  cost.status = "cancelado";
+  cost.canceladoEm = now;
+  cost.canceladoPor = profile.full_name;
+  const audit = {
+    id: "pg-audit-" + crypto.randomUUID(),
+    projetoId: project.id,
+    projetoCodigo: project.codigo,
+    projetoNome: project.nome,
+    categoria: "exclusao",
+    acao: "Cancelamento de custo",
+    detalhes: `${String(cost.descricao ?? "Custo")} · ${String(cost.tipo ?? "")} · ${String(cost.valor ?? "")}`,
+    usuarioId: profile.app_user_id,
+    usuarioNome: profile.full_name,
+    dataHora: now,
+  };
+  const merged = { ...state.data, projetosGestao: projects, auditoriaProjetos: [...(state.data.auditoriaProjetos ?? []), audit] };
+  try { validateProjectModule(merged); }
+  catch (error) { return fail(req, 422, (error as Error).message); }
+
+  const { data: updated, error } = await sb.from("smp_state")
+    .update({ data: merged, version: state.version + 1, updated_by: userId, updated_at: now })
+    .eq("id", 1).eq("version", state.version).select("version").maybeSingle();
+  if (error) return fail(req, 500, "Não foi possível salvar o cancelamento.");
+  if (!updated) return fail(req, 409, "Os dados foram alterados por outro usuário. Atualize a tela e tente novamente.");
+  await sb.from("smp_audit_log").insert({ actor: userId, action: "project_cost_cancelled", subject: costId, details: { projectId } });
+  return json(req, { data: visibleData(merged, profile, await listProfiles()), version: updated.version, user: appProfile(profile) });
+}
+
 async function main(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req) });
   const url = new URL(req.url), action = url.searchParams.get("action") ?? "";
@@ -488,6 +709,7 @@ async function main(req: Request): Promise<Response> {
     const [row, profiles] = await Promise.all([readState(), listProfiles()]);
     return json(req, { data: visibleData(row.data, profile, profiles), version: row.version, user: appProfile(profile) });
   }
+  if (action === "project-cost-cancel") return await cancelProjectCost(req, body, profile, userId);
   if (action === "state-save") {
     const [row, profiles] = await Promise.all([readState(), listProfiles()]);
     if (Number(body?.version) !== row.version) return fail(req, 409, "Os dados foram alterados por outro usuário. Atualize a tela e tente novamente.");
@@ -509,7 +731,7 @@ async function main(req: Request): Promise<Response> {
     if (!target.data) return fail(req, 404, "Usuário não encontrado.");
     if (target.data.auth_user_id === userId) return fail(req, 409, "Não é possível excluir a própria conta.");
     const stateBeforeDelete = await readState();
-    if ((stateBeforeDelete.data.kaizenProjetos ?? []).some((project: any) => project.liderId === target.data.app_user_id)) {
+    if ([...(stateBeforeDelete.data.kaizenProjetos ?? []), ...(stateBeforeDelete.data.projetosGestao ?? [])].some((project: any) => project.liderId === target.data.app_user_id)) {
       return fail(req, 409, "Transfira os projetos liderados por este usuário antes de removê-lo.");
     }
     const { count } = await sb.from("smp_profiles").select("auth_user_id", { count: "exact", head: true }).eq("role", "admin").eq("active", true);

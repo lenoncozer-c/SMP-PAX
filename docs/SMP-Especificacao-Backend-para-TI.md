@@ -4,11 +4,11 @@ Este documento descreve a arquitetura e as regras de negócio que devem ser leva
 
 ## 1. Decisão de arquitetura
 
-A **versão oficial** já usa Supabase Auth, uma Edge Function (`smp-api`) para autenticação/autorização e PostgreSQL para persistência compartilhada. O estado funcional está na linha `smp_state` (JSONB), com controle otimista de versão; usuários e permissões ficam em `smp_profiles`. O protótipo de demonstração LocalStorage continua separado.
+A versão oficial atual usa Supabase Auth e a Edge Function `smp-api`. Os dados de domínio são persistidos em `smp_state` (JSONB com controle de versão), os perfis ficam em `smp_profiles`, e eventos de servidor em `smp_audit_log`. A versão de testes/offline usa `localStorage` (`smp_local_v1`); esse armazenamento local não é a fonte da produção e não compartilha dados entre navegadores.
 
-Para a cópia PHP localhost, não há conversão automática. A interface deve trocar o cliente atual por chamadas à API PHP. O manual deste pacote e as regras abaixo descrevem o contrato funcional a preservar; não migre dados reais do Supabase para o repositório GitHub.
+O conteúdo pode ser migrado: exporte o estado do backend oficial com acesso administrativo e valide os registros antes de importar. O JSON local de testes serve apenas para ensaiar mapeamentos e não deve sobrescrever dados de produção. Não existe conversão automática do backend Supabase para PHP: a equipe deve migrar os registros e reproduzir as regras de autorização e validação no servidor PHP.
 
-**Recomendação para o TI:** PHP com API JSON e **MariaDB ou MySQL** como banco relacional. O SMP tem vários usuários, permissões por tela e departamento, auditorias editáveis com histórico e arquivos anexos; esses dados precisam ser compartilhados e atualizados com consistência.
+**Recomendação para o TI:** PHP com API JSON e **MariaDB ou MySQL** como banco relacional. O estado atual do Supabase agrupa coleções em JSONB, o que serve à versão web oficial; para PHP, decompor os módulos em tabelas relacionadas para preservar unicidade, histórico, permissões e integridade concorrente.
 
 - Se o uso for em um único computador, o serviço PHP e o banco podem rodar nessa máquina.
 - Se várias pessoas acessarem pela rede, instalar o sistema em um único servidor local e configurar os computadores para acessá-lo pelo endereço desse servidor. `localhost` em cada computador aponta para o próprio computador, não para um banco compartilhado.
@@ -66,16 +66,6 @@ O administrador tem acesso completo. Para consulta de procedimento, exigir simul
 
 Validar PDF no servidor: limite de 30 MB por arquivo, MIME e assinatura do conteúdo, além da extensão. Ao substituir um arquivo, manter o histórico de versões se a política do TI permitir; caso contrário, registrar a substituição no log.
 
-### Módulo Amostras
-
-O estado oficial é `amostrasLaboratorio`, separado em `catalogos`, `amostras` e `excluidos`:
-
-- `catalogos`: clientes, produtos, operadores, analistas, reatores e tipos de análise. Cada produto referencia um cliente; PNT e PT existem por padrão e não podem ser removidos.
-- `amostras`: OP, vínculos de produção, data/hora de chegada, início/fim, status, analista, resultados opcionais, observações, cancelamento e histórico de alterações.
-- `excluidos`: cópia auditável dos registros removidos, com autor, data e justificativa.
-
-A fila contém amostras aguardando análise ou em processo; ao salvar um resultado, a amostra deixa a fila. O painel e seu histórico mostram somente itens analisados (liberado, em processo ou reprovado), nunca os que aguardam análise. O card principal destaca até cinco OPs distintas, usando o resultado mais recente de cada OP.
-
 ### Auditorias 5S
 
 - `s5_sectors`: setores.
@@ -101,7 +91,7 @@ Excluir cadastros referenciados deve ser bloqueado ou exigir um fluxo explícito
 6. Antes de excluir colaborador que lidera projetos, exigir transferência dos projetos.
 7. Toda rota verifica sessão e permissão no servidor. Não confiar em papel, usuário ou permissão enviados no corpo da requisição.
 
-**Atenção de segurança:** versões anteriores usavam uma senha administrativa fixa em validações no JavaScript. A versão oficial atual confirma a credencial pela autenticação do servidor. Na conversão, mantenha essa validação no backend, use `password_hash()` e `password_verify()` e registre quem autorizou a ação.
+**Atenção de segurança:** a senha `senha administrativa fixa anterior` aparece hoje em validações no JavaScript para alterações e exclusões. No backend, removê-la do frontend e do código fixo. Confirmar a senha atual com `password_verify()` ou exigir reautenticação do administrador na sessão. Registrar quem autorizou a ação.
 
 ### Procedimentos
 
@@ -126,14 +116,6 @@ Excluir cadastros referenciados deve ser bloqueado ou exigir um fluxo explícito
 4. A conclusão de etapa exige relatório técnico. Se houver próxima etapa pendente, iniciá-la após a conclusão da etapa atual.
 5. Toda alteração de prazo exige motivo e gera histórico com prazo anterior, novo prazo, autor e data.
 6. Registrar aprovações e atualizações no calendário/log, sem aceitar `user_id` enviado livremente pelo navegador.
-
-### Amostras
-
-- Exigir OP, cliente, produto vinculado àquele cliente, operador e reator para registrar uma amostra. Tipos de análise começam com PNT e PT; os resultados do laboratório são opcionais.
-- Permitir apontamento somente a usuários com a tela da fila/resultado; a gravação, e não a abertura do formulário, efetiva a alteração de status. Cancelamento exige motivo.
-- Separar permissões para registrar, fila, resultados, painel, cadastros, dashboard e canceladas. Filtrar registros e campos retornados no servidor; nunca confiar apenas no menu do navegador.
-- Validar no servidor os vínculos de cliente/produto e os IDs dos cadastros. Fila não altera OP nem identificação de produção; exclusão e correção administrativa ficam restritas à permissão de dashboard/gestão definida para o módulo.
-- Dashboard recebe intervalo de datas e cruza os gráficos com os filtros de dia, tipo e analista. Relatórios devem usar horários gravados pelo servidor.
 
 ### 5S
 
@@ -160,7 +142,6 @@ Os nomes podem ser ajustados pelo TI, mas as operações e suas autorizações d
 | Gestão | `GET /api/activities`, `GET /api/management/summary` |
 | Procedimentos | `GET /api/procedures/state`, CRUD `/api/procedures/departments`, `/types`, `/documents`, `GET /api/procedures/documents/{id}/file` |
 | 5S | CRUD `/api/5s/sectors`, `/checklists`; `POST /api/5s/audits`; `GET /api/5s/audits`; `PATCH /api/5s/audits/{id}`; `GET /api/5s/audits/{id}/reports/{version}`; `GET /api/5s/dashboard` |
-| Amostras | CRUD `/api/amostras/catalogos/{tipo}`; `POST /api/amostras`; `GET /api/amostras/fila`; `PATCH /api/amostras/{id}/resultado`; `POST /api/amostras/{id}/cancelamento`; `GET /api/amostras/painel`; `GET /api/amostras/dashboard?de=&ate=` |
 
 Use códigos HTTP consistentes: `401` sem sessão, `403` sem permissão, `404` registro não encontrado, `409` conflito/duplicidade/vínculo e `422` validação de campos. Respostas de erro não devem revelar dados privados.
 
@@ -191,4 +172,58 @@ Use códigos HTTP consistentes: `401` sem sessão, `403` sem permissão, `404` r
 - Concorrência não duplica códigos Kaizen nem sobrescreve edições silenciosamente.
 - Nenhuma senha, PDF ou imagem privada fica acessível pelo código-fonte, URL pública previsível ou `localStorage`.
 - Backup e restauração recuperam banco e arquivos relacionados.
+
+## 9. Gestão de Projetos (versão atual)
+
+O módulo foi incluído na versão oficial do SMP. No backend Supabase atual, seus registros são parte do estado protegido `smp_state`; a conversão PHP deve normalizá-los em tabelas relacionais.
+
+### Entidades e relacionamentos
+
+- `plants`: nome e código único da planta.
+- `management_projects`: código sequencial por planta (`PX/0001`), nome, líder, criador, área, CAPEX, código CAPEX, brief, etapa, status, datas e resultado de eficácia. `plant_id` referencia `plants`; `leader_user_id` e `created_by` referenciam usuários.
+- `project_capex_additions`: projeto, valor adicional, justificativa, solicitante e data/hora.
+- `project_costs`: projeto, tipo (`orcamento`, `pedido`, `nf`), descrição, fornecedor, número do documento, valor, data, status e metadados de conversão/cancelamento.
+- `project_audit_log`: data/hora, usuário do servidor, projeto/cadastro, categoria (`movimentacao`, `inclusao`, `edicao`, `exclusao`), ação e detalhes.
+- `project_code_counters`: sequência por planta, atualizada em transação para impedir códigos duplicados simultâneos.
+
+### Regras de projeto e autorização
+
+1. Nome, líder, planta, código CAPEX e CAPEX inicial positivo são obrigatórios. O líder inicial é o usuário autenticado que cadastra o projeto; não confiar no líder/ID enviado pelo navegador.
+2. O código do projeto é gerado no servidor a partir do código da planta e do próximo sequencial, por exemplo `PX/0001`; deve ser único e não editável pelo cliente.
+3. O código CAPEX deve ser único por projeto. Planta e código de planta também são únicos, ignorando diferenças de caixa e espaços periféricos.
+4. Um usuário comum lista e edita apenas projetos cujo `leader_user_id` é seu próprio ID. O perfil `gestor_projetos` e o administrador podem editar qualquer projeto, desde que a tela/ação do módulo esteja autorizada. O perfil especial não concede acesso às demais telas.
+5. O dashboard financeiro de Gestão só retorna os projetos abrangidos pela permissão `gestaoProjetos`; agregações devem ser calculadas no servidor usando os mesmos filtros de planta e status.
+6. A etapa segue `planejamento` → `execucao` → `eficacia`. Conclusão requer resultado da avaliação de eficácia.
+
+### Custos, CAPEX e importação em massa
+
+1. CAPEX comprometido = soma de notas fiscais (consumido) + pedidos ativos (empenhado). Orçamentos são apenas referência e não reduzem o saldo disponível.
+2. A transição de orçamento para pedido exige número do pedido; pedido para NF exige número da NF. Registrar antes/depois, ator e data/hora.
+3. Cancelar custo exige a senha da conta do usuário autenticado (revalidação no servidor), não uma senha fixa no JavaScript. Registrar o motivo/ator/data e excluir o valor dos agregados sem apagar o histórico.
+4. Adicional de CAPEX exige valor positivo e justificativa; preservar o valor anterior e o pedido de adicional no log.
+5. A importação Excel valida cabeçalho/template, lista de tipos, números, datas e campos; calcula uma pré-validação completa antes de alterar o projeto. A confirmação substitui todos os custos do projeto atomicamente e registra o total anterior/novo e autor. Erro em qualquer linha cancela toda a operação.
+6. Impedir documentos duplicados no mesmo projeto quando aplicável e limitar quantidade/tamanho do arquivo importado.
+
+### Rotas sugeridas
+
+| Área | Rotas |
+|---|---|
+| Plantas | `GET/POST /api/project-plants`, `PATCH/DELETE /api/project-plants/{id}` |
+| Projetos | `GET/POST /api/management-projects`, `GET/PATCH /api/management-projects/{id}`, `PATCH /api/management-projects/{id}/stage`, `POST /api/management-projects/{id}/capex-additions` |
+| Custos | `POST /api/management-projects/{id}/costs`, `PATCH /api/management-projects/{id}/costs/{costId}/transition`, `POST /api/management-projects/{id}/costs/{costId}/cancel`, `POST /api/management-projects/{id}/costs/import/validate`, `POST /api/management-projects/{id}/costs/import/commit` |
+| Dashboard e auditoria | `GET /api/management/projects/dashboard?plant_id=&status=`, `GET /api/management-projects/audit?category=` |
+
+Usar transações ao gerar código sequencial, criar projeto, importar custos, transicionar/cancelar custos e adicionar CAPEX. O arquivo Excel preenchido substitui os custos existentes somente após validação e confirmação explícita.
+
+## 10. Amostras de laboratório (versão atual)
+
+O módulo Amostras inclui cadastro de clientes, produtos vinculados a cliente, operadores, analistas, reatores e análises (PNT/PT pré-cadastradas), registro de amostras, fila, apontamento, painel, canceladas e dashboard.
+
+- Cada amostra exige OP, cliente, produto pertencente ao cliente, operador e reator. O laboratório pode registrar resultados opcionais de qualquer tipo de análise cadastrado.
+- Abrir/fechar a tela de apontamento não altera o status; somente “Salvar resultado” confirma as alterações. Ao salvar, a fila é atualizada.
+- Fila ordenada por chegada; amostra atendida deixa a fila. Painel/histórico não mostram “aguardando análise”; exibem somente resultados já apontados nos status definidos pela regra atual.
+- Cancelamento exige justificativa; resultados, ator, horários e histórico devem ser rastreáveis. Arquivos/imagens/PDF ficam em armazenamento privado.
+- Dashboard recebe filtro temporal e filtros/seleções cruzadas recalculam os demais indicadores com o mesmo conjunto filtrado.
+
+As rotas devem ser equivalentes a `/api/laboratory/samples`, `/queue`, `/results`, `/dashboard`, `/catalogs` e `/cancellations`; toda autorização deve ser verificada por usuário e permissão de tela no servidor.
 

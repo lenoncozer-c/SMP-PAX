@@ -1,24 +1,26 @@
-# SMP PAX
+# SMP PAX — versão oficial
 
-Código-fonte oficial do Sistema de Melhoria PAX, reunido para continuidade técnica e conversão do backend para PHP em localhost.
+Sistema de Melhoria PAX com autenticação e persistência Supabase, publicado no Vercel.
 
-## Estrutura
+## Conteúdo do repositório
 
-- `frontend/`: interface oficial atual (HTML, logo e configuração de hospedagem estática).
-- `supabase/functions/smp-api/`: implementação de referência do backend atual em Supabase Edge Functions.
-- `supabase/migrations/`: estrutura SQL do banco, controles de acesso e bloqueio de primeiro administrador.
-- `docs/`: manual e especificação funcional para a equipe de TI.
+- `frontend/`: sistema web oficial, tela de primeiro acesso, identidade visual, configuração Vercel e template de importação em massa dos custos dos projetos.
+- `supabase/functions/smp-api/`: autenticação, perfis e permissões, persistência do estado dos módulos e validações do servidor.
+- `supabase/migrations/`: esquema inicial, bloqueio de bootstrap, estado do módulo Amostras e evolução de Gestão de Projetos/perfil `gestor_projetos`.
+- `supabase/functions/smp-api/.env.example`: nomes e formatos de configuração, somente com placeholders.
+- `docs/SMP-Especificacao-Backend-para-TI.md`: arquitetura, regras de negócio, autorização e rotas sugeridas para conversão PHP.
+- `docs/MANUAL-Conversao-Backend-PHP-Localhost-SMP.md`: roteiro de conversão do backend para PHP e banco local/rede.
 
-## Conversão para PHP localhost
+## Deploy web
 
-Leia primeiro `docs/MANUAL-Conversao-Backend-PHP-Localhost-SMP.md` e depois `docs/SMP-Especificacao-Backend-para-TI.md`. O frontend atual conversa com a API documentada; na conversão, mantenha os contratos de autenticação, autorização por tela, persistência, relatórios e permissões descritos nesses documentos.
+O projeto Vercel usa a pasta `frontend` como raiz estática. Para deploy manual via CLI, execute `vercel --prod` dentro dessa pasta. O repositório pode publicar automaticamente quando a integração GitHub/Vercel estiver ativada.
 
-As migrações fornecem o schema e as políticas do banco Supabase usado como referência. Para localhost, o TI pode adaptar o schema para MySQL/MariaDB e implementar os mesmos fluxos no backend PHP. Este repositório não contém cópia de dados reais de produção, credenciais, chaves privadas ou senhas.
+## Supabase
 
-## Execução da interface atual
+O frontend acessa o projeto Supabase oficial por uma chave publishable. A chave de serviço e o hash do código de ativação ficam somente nos secrets do Supabase e nunca devem ser colocados no GitHub ou no HTML.
 
-O front é estático. Para a versão Supabase, configure as variáveis/integração públicas previstas pelo projeto e mantenha as chaves privadas somente no backend. Não publique credenciais administrativas no navegador.
+Para atualizar o backend, aplique primeiro as migrações pendentes em ordem e publique a função `smp-api`. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` (ou `SUPABASE_SECRET_KEY`) nos secrets da função. `SMP_BOOTSTRAP_SHA256` só é necessário para o primeiro cadastro de administrador; mantenha-o fora do GitHub e remova-o dos secrets após a configuração inicial.
 
-## Versão
+## Conversão para PHP Localhost
 
-Base oficial do SMP PAX preparada para a equipe de TI. Os arquivos de demonstração não fazem parte deste repositório.
+Comece pelo [manual de conversão](docs/MANUAL-Conversao-Backend-PHP-Localhost-SMP.md) e pela [especificação técnica](docs/SMP-Especificacao-Backend-para-TI.md). Eles descrevem as telas e regras dos módulos Mapeamento/VSM, Kaizen, Gestão de Pessoas, Gestão de Projetos, Procedimentos, 5S e Amostras.
